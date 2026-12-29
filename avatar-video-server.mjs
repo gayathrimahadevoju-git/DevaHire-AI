@@ -3,8 +3,10 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { LiveAvatar } from "@talkingavatar/sdk/server";
 
-const PORT = 8081;
-const ALLOWED_ORIGIN = "http://localhost:8080";
+const PORT = Number(process.env.PORT) || 8081;
+
+const ALLOWED_ORIGIN =
+  process.env.ALLOWED_ORIGIN || "http://localhost:8080";
 
 const INACTIVITY_LIMIT_MS = 3 * 60 * 1000;
 const MAX_SESSION_MS = 20 * 60 * 1000;
@@ -204,7 +206,6 @@ const server = createServer(async (req, res) => {
   }
 
   try {
-    // START: called only after candidate clicks Start Interview
     if (req.url === "/start") {
       if (activeSession || startingSession) {
         sendJson(res, 409, {
@@ -223,7 +224,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // END: called when candidate ends or exits the interview
     if (req.url === "/end") {
       if (!activeSession || activeSession.id !== body.sessionId) {
         sendJson(res, 404, {
@@ -241,7 +241,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // All other endpoints require the correct active session
     const session = getSession(body.sessionId);
 
     if (!session) {
@@ -251,7 +250,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // VIDEO SIGNALLING
     if (req.url === "/avatar") {
       const result = await session.avatar.handleView(body);
 
@@ -259,7 +257,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // AUDIO STREAMING
     if (req.url === "/audio") {
       if (!body.audioBase64) {
         sendJson(res, 400, {
@@ -300,7 +297,6 @@ const server = createServer(async (req, res) => {
     }
 
     sendJson(res, 404, { error: "Not found" });
-
   } catch (error) {
     console.error("Avatar server error:", error.message);
 
@@ -332,8 +328,8 @@ async function shutdown() {
   console.log("Avatar server stopped.");
 }
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`Avatar server: http://localhost:${PORT}`);
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Avatar server listening on port ${PORT}`);
   console.log("Start endpoint: /start");
   console.log("Video endpoint: /avatar");
   console.log("Audio endpoint: /audio");
