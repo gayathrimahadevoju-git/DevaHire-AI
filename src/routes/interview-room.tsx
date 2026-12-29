@@ -1,21 +1,21 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  Camera,
   CameraOff,
   CheckCircle2,
   CircleHelp,
   FileText,
   Mic,
   MicOff,
-  ShieldAlert,
   Sparkles,
-  UserRound,
   Volume2,
   Loader2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { supabase } from "../supabase";
+import { LiveAvatarView } from "@talkingavatar/sdk/live";
 
 type InterviewQuestion = {
   id: string;
@@ -52,6 +52,10 @@ function InterviewRoomPage() {
   const [isIntroductionTurn, setIsIntroductionTurn] = useState(true);
   const [turnSubmitting, setTurnSubmitting] = useState(false);
   const [interviewComplete, setInterviewComplete] = useState(false);
+  const [evaluationStatus, setEvaluationStatus] = useState<
+    "idle" | "generating" | "error"
+  >("idle");
+  const [evaluationError, setEvaluationError] = useState("");
   const [loadingQuestions, setLoadingQuestions] = useState(true);
   const [questionError, setQuestionError] = useState("");
   const [voiceStatus, setVoiceStatus] = useState<
@@ -65,7 +69,18 @@ function InterviewRoomPage() {
   const [micActive, setMicActive] = useState(false);
   const [micError, setMicError] = useState("");
   const micStreamRef = useRef<MediaStream | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const avatarContainerRef = useRef<HTMLDivElement | null>(null);
+  const avatarViewRef = useRef<LiveAvatarView | null>(null);
+  const [avatarStatus, setAvatarStatus] = useState("Not connected");
+  const [avatarError, setAvatarError] = useState("");
+  const [avatarStarting, setAvatarStarting] = useState(false);
+  const [avatarSessionId, setAvatarSessionId] = useState<string | null>(null);
+  const avatarSessionIdRef = useRef<string | null>(null);
   const answerSilenceTimerRef = useRef<number | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -76,7 +91,194 @@ function InterviewRoomPage() {
     "inactive" | "connecting" | "listening" | "error"
   >("inactive");
 
+  async function connectDevaAvatar() {
+    if (!avatarContainerRef.current || avatarViewRef.current || avatarStarting) return;
+
+    setAvatarError("");
+    setAvatarStarting(true);
+
+    let newSessionId: string | null = null;
+
+    try {
+      // A paid avatar session is created only after the candidate clicks Start Interview.
+      const startResponse = await fetch("http://localhost:8081/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const startData = await startResponse.json();
+
+      if (!startResponse.ok || !startData?.sessionId) {
+        throw new Error(startData?.error || "Could not start Deva's avatar session.");
+      }
+
+      newSessionId = String(startData.sessionId);
+      avatarSessionIdRef.current = newSessionId;
+      setAvatarSessionId(newSessionId);
+
+      const view = new LiveAvatarView({
+        container: avatarContainerRef.current,
+        endpoint: async (viewBody) => {
+          const response = await fetch("http://localhost:8081/avatar", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...viewBody,
+              sessionId: newSessionId,
+            }),
+          });
+
+          const result = await response.json();
+          if (!response.ok) {
+            throw new Error(result?.error || "Could not connect to Deva's avatar.");
+          }
+          return result;
+        },
+        onStatus: (nextStatus) => {
+          setAvatarStatus(nextStatus);
+        },
+        onError: (error) => {
+          const message = error?.message || "Deva could not connect. Please try again.";
+          console.error("Deva live avatar connection error:", error);
+          setAvatarError(message);
+          setAvatarStatus("error");
+
+          // Release the failed SDK view and close its paid server session so
+          // the candidate can safely retry with the Start Interview button.
+          avatarViewRef.current?.disconnect();
+          avatarViewRef.current = null;
+          const failedSessionId = avatarSessionIdRef.current;
+          avatarSessionIdRef.current = null;
+          setAvatarSessionId(null);
+          if (failedSessionId) {
+            void fetch("http://localhost:8081/end", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ sessionId: failedSessionId }),
+            }).catch((closeError) => {
+              console.error("Could not close failed Deva session:", closeError);
+            });
+          }
+        },
+      });
+
+      avatarViewRef.current = view;
+      view.connect();
+    } catch (error) {
+      console.error("Deva avatar startup error:", error);
+
+      if (newSessionId) {
+        try {
+          await fetch("http://localhost:8081/end", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionId: newSessionId }),
+          });
+        } catch (closeError) {
+          console.error("Could not close failed avatar startup:", closeError);
+        }
+      }
+
+      avatarSessionIdRef.current = null;
+      setAvatarSessionId(null);
+      setAvatarStatus("Not connected");
+      setAvatarError(
+        error instanceof Error ? error.message : "Unable to start Deva's avatar.",
+      );
+    } finally {
+      setAvatarStarting(false);
+    }
+  }
+
+  function unmuteDevaAvatar() {
+    avatarViewRef.current?.unmute();
+  }
+
+  async function endDevaSession() {
+    const sessionId = avatarSessionIdRef.current;
+
+    avatarViewRef.current?.disconnect();
+    avatarViewRef.current = null;
+    avatarSessionIdRef.current = null;
+    setAvatarSessionId(null);
+    setAvatarStatus("Disconnected");
+
+    if (!sessionId) return;
+
+    try {
+      const response = await fetch("http://localhost:8081/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      });
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result?.error || "Could not close Deva's avatar session.");
+      }
+    } catch (error) {
+      console.error("Deva session cleanup error:", error);
+      setAvatarError(
+        error instanceof Error
+          ? error.message
+          : "Deva's session could not be closed. The server inactivity timeout remains active.",
+      );
+    }
+  }
+
+  async function exitInterviewRoom(destination: "/" | "/start-interview") {
+    stopTranscription();
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraActive(false);
+    await endDevaSession();
+    await navigate({ to: destination });
+  }
+
+  async function speakThroughLiveAvatar(spokenText: string) {
+    const { data, error } = await supabase.functions.invoke(
+      "speak-question-avatar",
+      { body: { text: spokenText } },
+    );
+
+    if (error) throw error;
+    if (!data?.audioBase64) {
+      throw new Error("Deva's avatar audio was not returned.");
+    }
+
+    const audioResponse = await fetch("http://localhost:8081/audio", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audioBase64: data.audioBase64,
+        sampleRate: data.sampleRate ?? 24000,
+        sessionId: avatarSessionIdRef.current,
+      }),
+    });
+
+    if (!audioResponse.ok) {
+      throw new Error("Could not send Deva's voice to the live avatar.");
+    }
+
+    // Wait for the PCM audio duration before allowing the next interview turn.
+    const binaryLength = atob(data.audioBase64).length;
+    const sampleRate = Number(data.sampleRate) || 24000;
+    const durationMs = Math.max(250, (binaryLength / 2 / sampleRate) * 1000);
+    setVoiceStatus("speaking");
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, durationMs);
+    });
+    setVoiceStatus("ready");
+  }
+
   async function playGreeting() {
+    // The greeting must wait until the live avatar is connected and unmuted.
+    // Never fall back to the old MP3 player, because that plays without lip sync.
+    if (avatarStatus !== "live") {
+      setVoiceError("Connect and unmute Deva before starting the greeting.");
+      return;
+    }
+
     setVoiceError("");
     setGreetingStatus("speaking");
     setVoiceStatus("generating");
@@ -85,56 +287,16 @@ function InterviewRoomPage() {
       const greeting =
         "Hello! Welcome to DevaHire. I'm Deva, and I'll be conducting your interview today. Take your time and answer comfortably. To begin, could you please introduce yourself?";
 
-      const { data, error } = await supabase.functions.invoke("speak-question", {
-        body: { text: greeting },
-      });
-
-      if (error) throw error;
-      if (!data?.audioBase64) {
-        throw new Error("Deva's greeting audio was not returned.");
-      }
-
-      const binary = atob(data.audioBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
-      }
-
-      const audioBlob = new Blob([bytes], {
-        type: data.contentType || "audio/mpeg",
-      });
-      const greetingUrl = URL.createObjectURL(audioBlob);
-
-      audioRef.current?.pause();
-      const audio = new Audio(greetingUrl);
-      audioRef.current = audio;
-
-      audio.onended = () => {
-        URL.revokeObjectURL(greetingUrl);
-        setGreetingStatus("done");
-        setVoiceStatus("ready");
-      };
-      audio.onerror = () => {
-        URL.revokeObjectURL(greetingUrl);
-        setGreetingStatus("error");
-        setVoiceStatus("error");
-        setVoiceError("Deva's greeting could not be played. Please try again.");
-      };
-
-      await audio.play();
-      setVoiceStatus("speaking");
+      await speakThroughLiveAvatar(greeting);
+      setGreetingStatus("done");
     } catch (error) {
       console.error("Deva greeting error:", error);
-      const blocked =
-        error instanceof DOMException && error.name === "NotAllowedError";
-      setGreetingStatus(blocked ? "blocked" : "error");
-      setVoiceStatus(blocked ? "ready" : "error");
+      setGreetingStatus("error");
+      setVoiceStatus("error");
       setVoiceError(
-        blocked
-          ? "Your browser blocked automatic audio. Tap the button below to hear Deva."
-          : error instanceof Error
-            ? error.message
-            : "Unable to play Deva's greeting.",
+        error instanceof Error
+          ? error.message
+          : "Unable to play Deva's greeting through the live avatar.",
       );
     }
   }
@@ -149,40 +311,58 @@ function InterviewRoomPage() {
     if (!spokenText) return;
 
     setVoiceError("");
+
+    // All interviewer speech must use the live avatar to keep voice and lip
+    // movement synchronized. Do not play the legacy audio as a fallback.
+    if (avatarStatus !== "live") {
+      setVoiceStatus("error");
+      setVoiceError("Deva's live avatar is not connected. Connect and unmute Deva to hear the interviewer.");
+      return;
+    }
+
     setVoiceStatus("generating");
     try {
-      const { data, error } = await supabase.functions.invoke("speak-question", {
-        body: { text: spokenText },
-      });
-      if (error) throw error;
-      if (!data?.audioBase64) throw new Error("Deva's voice audio was not returned.");
-
-      const binary = atob(data.audioBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
-      }
-      const blob = new Blob([bytes], { type: data.contentType || "audio/mpeg" });
-      const url = URL.createObjectURL(blob);
-
-      audioRef.current?.pause();
-      const audio = new Audio(url);
-      audioRef.current = audio;
-      audio.onended = () => {
-        URL.revokeObjectURL(url);
-        setVoiceStatus("ready");
-      };
-      audio.onerror = () => {
-        URL.revokeObjectURL(url);
-        setVoiceStatus("error");
-        setVoiceError("Deva's response could not be played.");
-      };
-      await audio.play();
-      setVoiceStatus("speaking");
+      await speakThroughLiveAvatar(spokenText);
     } catch (error) {
       console.error("Deva speech error:", error);
       setVoiceStatus("error");
-      setVoiceError(error instanceof Error ? error.message : "Unable to play Deva's response.");
+      setVoiceError(
+        error instanceof Error
+          ? error.message
+          : "Unable to play Deva's response through the live avatar.",
+      );
+    }
+  }
+
+  async function generateEvaluationAndOpenReport() {
+    if (!search.sessionId || evaluationStatus === "generating") return;
+
+    setEvaluationStatus("generating");
+    setEvaluationError("");
+    setMicError("");
+
+    try {
+      const { data, error } = await supabase.functions.invoke("evaluate-interview", {
+        body: { sessionId: search.sessionId },
+      });
+
+      if (error) throw error;
+      if (!data?.ok) {
+        throw new Error(data?.error || "Deva could not generate your evaluation.");
+      }
+
+      await navigate({
+        to: "/report",
+        search: { sessionId: search.sessionId },
+      });
+    } catch (error) {
+      console.error("Interview evaluation error:", error);
+      setEvaluationStatus("error");
+      setEvaluationError(
+        error instanceof Error
+          ? error.message
+          : "Could not generate your interview report. Please try again.",
+      );
     }
   }
 
@@ -233,31 +413,8 @@ function InterviewRoomPage() {
           data.spokenResponse || "Thank you. Your interview is complete."
         );
 
-        try {
-          const { data: evaluation, error: evaluationError } =
-            await supabase.functions.invoke("evaluate-interview", {
-              body: { sessionId: search.sessionId },
-            });
-
-          if (evaluationError) throw evaluationError;
-
-          if (!evaluation?.ok) {
-            throw new Error(evaluation?.error || "Evaluation failed.");
-          }
-
-          await navigate({
-            to: "/report",
-            search: { sessionId: search.sessionId },
-          });
-        } catch (error) {
-          console.error("Interview evaluation error:", error);
-          setMicError(
-            error instanceof Error
-              ? error.message
-              : "Could not generate your interview report."
-          );
-        }
-
+        await endDevaSession();
+        await generateEvaluationAndOpenReport();
         return;
       }
 
@@ -498,6 +655,53 @@ function InterviewRoomPage() {
     await startTranscription();
   }
 
+  async function toggleCamera() {
+    setCameraError("");
+
+    if (cameraActive) {
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+      if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
+      setCameraActive(false);
+      return;
+    }
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera access requires localhost or HTTPS.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+
+      cameraStreamRef.current = stream;
+      setCameraActive(true);
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = stream;
+        await cameraVideoRef.current.play().catch(() => undefined);
+      }
+    } catch (error) {
+      console.error("Camera startup error:", error);
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+      setCameraActive(false);
+      setCameraError(
+        error instanceof Error
+          ? error.message
+          : "Unable to access your camera. Check browser permissions.",
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (cameraActive && cameraVideoRef.current && cameraStreamRef.current) {
+      cameraVideoRef.current.srcObject = cameraStreamRef.current;
+      void cameraVideoRef.current.play().catch(() => undefined);
+    }
+  }, [cameraActive]);
+
   // Detect the end of an answer without treating every thinking pause as completion.
   useEffect(() => {
     if (
@@ -564,7 +768,10 @@ function InterviewRoomPage() {
         window.clearTimeout(answerSilenceTimerRef.current);
       }
       audioRef.current?.pause();
+      avatarViewRef.current?.disconnect();
+      avatarViewRef.current = null;
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
       processorRef.current?.disconnect();
       sourceRef.current?.disconnect();
       if (audioContextRef.current && audioContextRef.current.state !== "closed") {
@@ -572,6 +779,16 @@ function InterviewRoomPage() {
       }
       if (socketRef.current && socketRef.current.readyState < WebSocket.CLOSING) {
         socketRef.current.close();
+      }
+
+      const sessionId = avatarSessionIdRef.current;
+      if (sessionId && navigator.sendBeacon) {
+        const payload = new Blob(
+          [JSON.stringify({ sessionId })],
+          { type: "text/plain;charset=UTF-8" },
+        );
+        navigator.sendBeacon("http://localhost:8081/end", payload);
+        avatarSessionIdRef.current = null;
       }
     };
   }, []);
@@ -621,15 +838,23 @@ function InterviewRoomPage() {
     !loadingQuestions && !questionError && questions.length > 0;
 
   useEffect(() => {
-    if (!roomReady || greetingStartedRef.current) return;
+    // Wait for the user to connect and unmute the avatar before greeting.
+    if (!roomReady || avatarStatus !== "live" || greetingStartedRef.current) return;
     greetingStartedRef.current = true;
     void playGreeting();
-  }, [roomReady]);
+  }, [roomReady, avatarStatus]);
 
   return (
     <main className="room-page">
       <header className="room-topbar">
-        <Link to="/start-interview" className="room-back">
+        <Link
+          to="/start-interview"
+          className="room-back"
+          onClick={(event) => {
+            event.preventDefault();
+            void exitInterviewRoom("/start-interview");
+          }}
+        >
           <ArrowLeft size={16} /> Back to setup
         </Link>
 
@@ -651,18 +876,6 @@ function InterviewRoomPage() {
                 : "NO QUESTIONS"}
         </span>
       </header>
-
-      <div className="room-disclosure" role="note">
-        <ShieldAlert size={18} />
-        <div>
-          <strong>Your personalised interview questions are loaded.</strong>
-          <p>
-            Live speech transcription starts when you enable your microphone.
-            Audio is streamed for transcription and is not saved as a recording
-            in this stage.
-          </p>
-        </div>
-      </div>
 
       <div className="room-content">
         <section className="room-main-column">
@@ -745,7 +958,19 @@ function InterviewRoomPage() {
                     <p aria-live="polite">Deva is speaking...</p>
                   ) : null}
                   {greetingStatus === "done" && !currentQuestion ? (
-                    <p aria-live="polite">Turn on your microphone, introduce yourself, then submit your answer. Deva will automatically ask the first technical question.</p>
+                    <>
+                      {avatarStatus === "live" ? (
+                        <button
+                          className="button button-muted"
+                          type="button"
+                          onClick={() => void playGreeting()}
+                          disabled={voiceStatus === "generating" || voiceStatus === "speaking"}
+                        >
+                          <Volume2 size={16} />
+                          Replay greeting with live Deva
+                        </button>
+                      ) : null}
+                    </>
                   ) : null}
                   {currentQuestion ? (
                     <>
@@ -779,7 +1004,11 @@ function InterviewRoomPage() {
                   ? currentQuestion.question_text
                   : greetingStatus === "done"
                     ? "Please introduce yourself."
-                    : "Deva's greeting will appear here when the interview begins."}
+                    : greetingStatus === "speaking"
+                      ? "Deva is speaking. Please listen."
+                      : greetingStatus === "error" || greetingStatus === "blocked"
+                        ? "Deva's greeting needs to be started again."
+                        : "Waiting for Deva's greeting."}
               </p>
             </div>
           </section>
@@ -823,21 +1052,44 @@ function InterviewRoomPage() {
             </div>
           </section>
           <div className="room-turn-actions">
-            <button
-              className="button button-primary"
-              type="button"
-              onClick={() => void submitCandidateTurn()}
-              disabled={
-                turnSubmitting ||
-                interviewComplete ||
-                !(transcript.trim() || partialTranscript.trim()) ||
-                transcriptionStatus === "connecting"
-              }
-            >
-              {turnSubmitting ? "Deva is thinking..." : interviewComplete ? "Interview completed" : isIntroductionTurn ? "Finish my introduction" : "Finish my answer"}
-            </button>
-            {turnSubmitting ? (
+            {interviewComplete && evaluationStatus === "error" ? (
+              <button
+                className="button button-primary"
+                type="button"
+                onClick={() => void generateEvaluationAndOpenReport()}
+                disabled={evaluationStatus === "generating"}
+              >
+                Retry evaluation
+              </button>
+            ) : (
+              <button
+                className="button button-primary"
+                type="button"
+                onClick={() => void submitCandidateTurn()}
+                disabled={
+                  turnSubmitting ||
+                  interviewComplete ||
+                  !(transcript.trim() || partialTranscript.trim()) ||
+                  transcriptionStatus === "connecting"
+                }
+              >
+                {turnSubmitting
+                  ? "Deva is thinking..."
+                  : interviewComplete
+                    ? evaluationStatus === "generating"
+                      ? "Generating your report..."
+                      : "Interview completed"
+                    : isIntroductionTurn
+                      ? "Finish my introduction"
+                      : "Finish my answer"}
+              </button>
+            )}
+            {evaluationError ? (
+              <span role="alert">{evaluationError}</span>
+            ) : turnSubmitting ? (
               <span aria-live="polite">Deva is reviewing your response...</span>
+            ) : evaluationStatus === "generating" ? (
+              <span aria-live="polite">Deva is preparing your evaluation...</span>
             ) : transcriptionStatus === "listening" ? (
               <span aria-live="polite">
                 Deva waits through short pauses and submits after you finish speaking. You can also finish manually.
@@ -864,18 +1116,44 @@ function InterviewRoomPage() {
               </span>
             </div>
 
-            <div
-              className="ai-portrait"
-              role="img"
-              aria-label="AI interviewer portrait placeholder"
-            >
-              <div className="portrait-glow" />
-              <div className="portrait-face">
-                <UserRound size={52} strokeWidth={1.1} />
-              </div>
-              <span className="portrait-orbit portrait-orbit-one" />
-              <span className="portrait-orbit portrait-orbit-two" />
+            <div className="interviewer-avatar-controls">
+              {avatarStarting ? (
+                <button className="button button-gold" type="button" disabled>
+                  <Loader2 size={15} className="animate-spin" />
+                  Starting Deva...
+                </button>
+              ) : avatarStatus.toLowerCase() === "muted" ? (
+                <button
+                  className="button button-gold"
+                  type="button"
+                  onClick={unmuteDevaAvatar}
+                >
+                  Unmute Deva
+                </button>
+              ) : ["live", "speaking"].includes(avatarStatus.toLowerCase()) ? null : avatarSessionId ? (
+                <button className="button button-muted" type="button" disabled>
+                  <Loader2 size={14} className="animate-spin" />
+                  Connecting Deva...
+                </button>
+              ) : (
+                <button
+                  className="button button-gold"
+                  type="button"
+                  onClick={() => void connectDevaAvatar()}
+                  disabled={!roomReady}
+                >
+                  {avatarError ? "Retry Deva" : "Start Interview"}
+                </button>
+              )}
+              {avatarError ? <small role="alert">{avatarError}</small> : null}
             </div>
+
+            <div
+              ref={avatarContainerRef}
+              className="ai-portrait"
+              aria-label="Deva live AI interviewer video"
+              style={{ position: "relative", overflow: "hidden" }}
+            />
 
             <div className="interviewer-meta">
               <strong>Deva</strong>
@@ -887,90 +1165,61 @@ function InterviewRoomPage() {
             </div>
           </section>
 
-          <section className="candidate-preview-card">
-            <div className="video-preview-label">
-              <span>YOUR CAMERA</span>
-              <CameraOff size={15} />
-            </div>
 
-            <div className="candidate-camera-placeholder">
-              <CameraOff size={20} />
-              <strong>Camera preview unavailable</strong>
-              <span>Camera is optional and not active in this stage.</span>
-            </div>
 
-            <div className="mic-meter">
-              <div className="mic-meter-top">
-                <span>MICROPHONE INPUT</span>
-                <span>{micActive ? "ACTIVE" : "INACTIVE"}</span>
-              </div>
-              <div className="static-wave" aria-hidden="true">
-                <i /><i /><i /><i /><i /><i /><i /><i /><i /><i />
-                <i /><i /><i /><i /><i /><i /><i /><i /><i />
-              </div>
-              <small>
-                {micError ||
-                  (transcriptionStatus === "listening"
-                    ? "Microphone connected. Your speech is being transcribed live."
-                    : transcriptionStatus === "connecting"
-                      ? "Connecting securely to Saaras v4..."
-                      : "Turn on your microphone to start live transcription.")}
-              </small>
-            </div>
-          </section>
 
-          <section className="room-progress-card">
-            <div className="room-progress-heading">
-              <span>INTERVIEW PROGRESS</span>
-              <span>{currentQuestion ? Math.min(currentQuestion.question_order, questions.length) : 0} / {questions.length || 5}</span>
-            </div>
-            <div className="progress-track">
-              <span style={{ width: `${currentQuestion ? Math.min(100, (currentQuestion.question_order / Math.max(1, questions.length)) * 100) : 0}%` }} />
-            </div>
-            <p>
-              {interviewComplete
-                ? "Interview completed"
-                : roomReady
-                  ? `${questions.length} questions prepared · ${isIntroductionTurn ? "Introduction" : "Interview in progress"}`
-                  : "Preparing your interview session"}
-            </p>
-          </section>
         </aside>
       </div>
 
       <footer className="room-controls">
-        <div className="control-group">
+        <div className="room-footer-media" aria-label="Interview media controls">
+          {cameraActive ? (
+            <video
+              ref={cameraVideoRef}
+              className="room-camera-thumbnail"
+              autoPlay
+              playsInline
+              muted
+              aria-label="Your local camera preview"
+            />
+          ) : null}
           <button
-            className="media-control"
+            className={`room-icon-control${micActive ? " is-active" : ""}`}
             type="button"
-            onClick={toggleMicrophone}
+            onClick={() => void toggleMicrophone()}
             aria-label={micActive ? "Turn microphone off" : "Turn microphone on"}
+            aria-pressed={micActive}
+            title={micActive ? "Turn microphone off" : "Turn microphone on"}
+            disabled={transcriptionStatus === "connecting"}
           >
             {micActive ? <Mic size={17} /> : <MicOff size={17} />}
-            <span>
-              {transcriptionStatus === "connecting"
-                ? "Connecting..."
-                : micActive
-                  ? "Stop transcription"
-                  : "Start live transcription"}
-            </span>
           </button>
           <button
-            className="media-control"
+            className={`room-icon-control${cameraActive ? " is-active" : ""}`}
             type="button"
-            disabled
-            aria-label="Camera inactive"
+            onClick={() => void toggleCamera()}
+            aria-label={cameraActive ? "Turn camera off" : "Turn camera on"}
+            aria-pressed={cameraActive}
+            title={cameraActive ? "Turn camera off" : "Turn camera on"}
           >
-            <CameraOff size={17} />
-            <span>Camera off</span>
+            {cameraActive ? <Camera size={17} /> : <CameraOff size={17} />}
           </button>
+          {(micError || cameraError) ? (
+            <span className="room-media-error" role="alert">{micError || cameraError}</span>
+          ) : null}
         </div>
-
         <div className="room-actions">
           <span className="button button-muted" aria-live="polite">
             {turnSubmitting ? "Deva is thinking..." : interviewComplete ? "Interview completed" : "Deva is listening for your answer"}
           </span>
-          <Link className="button button-outline" to="/">
+          <Link
+            className="button button-outline"
+            to="/"
+            onClick={(event) => {
+              event.preventDefault();
+              void exitInterviewRoom("/");
+            }}
+          >
             Exit room
           </Link>
         </div>

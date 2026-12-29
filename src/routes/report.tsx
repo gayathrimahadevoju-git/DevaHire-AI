@@ -1,3 +1,4 @@
+
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -31,8 +32,8 @@ type Evaluation = {
     problem_solving?: number;
     question_reviews?: QuestionReview[];
   };
-  strengths: string;
-  improvements: string;
+  strengths: string[];
+  improvements: string[];
   feedback: string;
   created_at?: string;
 };
@@ -75,13 +76,23 @@ function ReportPage() {
       setError("");
 
       try {
+        const {
+          data: { user },
+          error: authError,
+        } = await supabase.auth.getUser();
+
+        if (authError) throw authError;
+        if (!user) throw new Error("Please sign in to view your report.");
+
         const { data: session, error: sessionError } = await supabase
           .from("interview_sessions")
           .select("job_role")
           .eq("id", sessionId)
+          .eq("user_id", user.id)
           .maybeSingle();
 
         if (sessionError) throw sessionError;
+        if (!session) throw new Error("Interview session not found.");
 
         const { data, error: evaluationError } = await supabase
           .from("interview_evaluations")
@@ -94,11 +105,11 @@ function ReportPage() {
         if (evaluationError) throw evaluationError;
 
         if (!data) {
-          throw new Error("No evaluation report was found for this interview.");
+          throw new Error("No evaluation report was found for this interview. Generate its evaluation from Interview History.");
         }
 
         if (active) {
-          setRole(session?.job_role || "Completed interview");
+          setRole(session.job_role || "Completed interview");
           setEvaluation(data as Evaluation);
         }
       } catch (err) {
@@ -107,7 +118,7 @@ function ReportPage() {
           setError(
             err instanceof Error
               ? err.message
-              : "Unable to load your interview report."
+              : "Unable to load your interview report.",
           );
         }
       } finally {
@@ -121,13 +132,6 @@ function ReportPage() {
       active = false;
     };
   }, [sessionId]);
-
-  const listItems = (value: string | string[] | null | undefined) => {
-    if (Array.isArray(value)) return value;
-    return value
-      ? value.split("\n").map((item) => item.trim()).filter(Boolean)
-      : [];
-  };
 
   if (loading) {
     return (
@@ -159,8 +163,8 @@ function ReportPage() {
     );
   }
 
-  const strengths = listItems(evaluation.strengths);
-  const improvements = listItems(evaluation.improvements);
+  const strengths = evaluation.strengths ?? [];
+  const improvements = evaluation.improvements ?? [];
   const reviews = evaluation.scores?.question_reviews ?? [];
 
   const metrics = [
@@ -216,9 +220,7 @@ function ReportPage() {
 
       <section className="surface-card" style={{ padding: 20 }}>
         <div className="insight-title">
-          <span className="insight-icon">
-            <TrendingUp size={16} />
-          </span>
+          <span className="insight-icon"><TrendingUp size={16} /></span>
           <div>
             <div className="eyebrow">DEVA'S OVERALL FEEDBACK</div>
             <h2>Interview summary</h2>
@@ -265,9 +267,7 @@ function ReportPage() {
 
         <article className="surface-card insight-card">
           <div className="insight-title">
-            <span className="insight-icon">
-              <Lightbulb size={16} />
-            </span>
+            <span className="insight-icon"><Lightbulb size={16} /></span>
             <div>
               <div className="eyebrow">ROOM TO GROW</div>
               <h2>Areas to improve</h2>

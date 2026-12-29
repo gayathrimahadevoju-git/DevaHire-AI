@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthRouteImport } from './routes/auth'
+import { Route as AvatarTestRouteImport } from './routes/avatar-test'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as InterviewRoomRouteImport } from './routes/interview-room'
 import { Route as PerformanceRouteImport } from './routes/performance'
@@ -27,6 +28,11 @@ const IndexRoute = IndexRouteImport.update({
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AvatarTestRoute = AvatarTestRouteImport.update({
+  id: '/avatar-test',
+  path: '/avatar-test',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HistoryRoute = HistoryRouteImport.update({
@@ -68,6 +74,7 @@ const StartInterviewRoute = StartInterviewRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/avatar-test': typeof AvatarTestRoute
   '/history': typeof HistoryRoute
   '/interview-room': typeof InterviewRoomRoute
   '/performance': typeof PerformanceRoute
@@ -79,6 +86,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/avatar-test': typeof AvatarTestRoute
   '/history': typeof HistoryRoute
   '/interview-room': typeof InterviewRoomRoute
   '/performance': typeof PerformanceRoute
@@ -91,6 +99,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/avatar-test': typeof AvatarTestRoute
   '/history': typeof HistoryRoute
   '/interview-room': typeof InterviewRoomRoute
   '/performance': typeof PerformanceRoute
@@ -104,6 +113,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/auth'
+    | '/avatar-test'
     | '/history'
     | '/interview-room'
     | '/performance'
@@ -115,6 +125,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/auth'
+    | '/avatar-test'
     | '/history'
     | '/interview-room'
     | '/performance'
@@ -126,6 +137,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/auth'
+    | '/avatar-test'
     | '/history'
     | '/interview-room'
     | '/performance'
@@ -138,6 +150,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthRoute: typeof AuthRoute
+  AvatarTestRoute: typeof AvatarTestRoute
   HistoryRoute: typeof HistoryRoute
   InterviewRoomRoute: typeof InterviewRoomRoute
   PerformanceRoute: typeof PerformanceRoute
@@ -161,6 +174,13 @@ declare module '@tanstack/react-router' {
       path: '/auth'
       fullPath: '/auth'
       preLoaderRoute: typeof AuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/avatar-test': {
+      id: '/avatar-test'
+      path: '/avatar-test'
+      fullPath: '/avatar-test'
+      preLoaderRoute: typeof AvatarTestRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/history': {
@@ -218,6 +238,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthRoute: AuthRoute,
+  AvatarTestRoute: AvatarTestRoute,
   HistoryRoute: HistoryRoute,
   InterviewRoomRoute: InterviewRoomRoute,
   PerformanceRoute: PerformanceRoute,
