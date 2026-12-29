@@ -45,6 +45,7 @@ export const Route = createFileRoute("/interview-room")({
 });
 
 function InterviewRoomPage() {
+  const AVATAR_SERVER_URL = import.meta.env.VITE_AVATAR_SERVER_URL;
   const search = Route.useSearch();
   const navigate = useNavigate();
   const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
@@ -101,7 +102,7 @@ function InterviewRoomPage() {
 
     try {
       // A paid avatar session is created only after the candidate clicks Start Interview.
-      const startResponse = await fetch("http://localhost:8081/start", {
+      const startResponse = await fetch(`${AVATAR_SERVER_URL}/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -119,7 +120,7 @@ function InterviewRoomPage() {
       const view = new LiveAvatarView({
         container: avatarContainerRef.current,
         endpoint: async (viewBody) => {
-          const response = await fetch("http://localhost:8081/avatar", {
+          const response = await fetch(`${AVATAR_SERVER_URL}/avatar`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -151,7 +152,7 @@ function InterviewRoomPage() {
           avatarSessionIdRef.current = null;
           setAvatarSessionId(null);
           if (failedSessionId) {
-            void fetch("http://localhost:8081/end", {
+            void fetch(`${AVATAR_SERVER_URL}/end`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ sessionId: failedSessionId }),
@@ -169,7 +170,7 @@ function InterviewRoomPage() {
 
       if (newSessionId) {
         try {
-          await fetch("http://localhost:8081/end", {
+          await fetch(`${AVATAR_SERVER_URL}/end`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ sessionId: newSessionId }),
@@ -206,7 +207,7 @@ function InterviewRoomPage() {
     if (!sessionId) return;
 
     try {
-      const response = await fetch("http://localhost:8081/end", {
+      const response = await fetch(`${AVATAR_SERVER_URL}/end`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId }),
@@ -246,7 +247,7 @@ function InterviewRoomPage() {
       throw new Error("Deva's avatar audio was not returned.");
     }
 
-    const audioResponse = await fetch("http://localhost:8081/audio", {
+    const audioResponse = await fetch(`${AVATAR_SERVER_URL}/audio`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -787,7 +788,7 @@ function InterviewRoomPage() {
           [JSON.stringify({ sessionId })],
           { type: "text/plain;charset=UTF-8" },
         );
-        navigator.sendBeacon("http://localhost:8081/end", payload);
+        navigator.sendBeacon(`${AVATAR_SERVER_URL}/end`, payload);
         avatarSessionIdRef.current = null;
       }
     };
